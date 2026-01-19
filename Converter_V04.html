@@ -1,0 +1,281 @@
+<!-- START OF FILE Broker_Converter_V4.html -->
+
+<!DOCTYPE html>
+<html lang="de">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Broker CSV Converter V4 (Smart Clean)</title>
+<style>
+    body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; background: #f0f2f5; padding: 20px; color: #1c1c1e; }
+    .container { max-width: 700px; margin: 40px auto; background: white; padding: 30px; border-radius: 12px; box-shadow: 0 4px 20px rgba(0,0,0,0.1); }
+    h1 { text-align: center; color: #333; margin-bottom: 5px; }
+    p { text-align: center; color: #666; margin-bottom: 30px; }
+    .step { margin-bottom: 25px; border-left: 4px solid #667eea; padding-left: 15px; background: #f9f9fa; padding: 15px; border-radius: 0 8px 8px 0; }
+    .step h3 { margin: 0 0 10px 0; color: #495057; font-size: 1.1em; }
+    .btn { display: block; width: 100%; padding: 15px; background: linear-gradient(135deg,#667eea 0%,#764ba2 100%); color: white; border: none; border-radius: 8px; font-size: 1.1em; cursor: pointer; font-weight: 600; text-align: center; text-decoration: none; transition: opacity 0.2s; }
+    .btn:hover { opacity: 0.9; }
+    .btn-download { background: linear-gradient(135deg,#28a745 0%,#218838 100%); display: none; margin-top: 20px; }
+    
+    .status { margin-top: 15px; padding: 10px; border-radius: 6px; background: #e9ecef; font-size: 0.9em; display: none; }
+    .preview-box { margin-top: 20px; border: 1px solid #ddd; border-radius: 8px; padding: 10px; background: #fff; display: none; }
+    .preview-table { width: 100%; border-collapse: collapse; font-size: 0.85em; }
+    .preview-table th { text-align: left; border-bottom: 2px solid #eee; padding: 5px; color: #666; }
+    .preview-table td { border-bottom: 1px solid #eee; padding: 5px; }
+    select { padding: 8px; border-radius: 6px; border: 1px solid #ccc; width: 100%; font-size: 1em; margin-bottom: 10px; }
+</style>
+</head>
+<body>
+
+<div class="container">
+    <h1>🔄 Broker Converter V4</h1>
+    <p>Entfernt Duplikate & korrigiert Zeitzonen</p>
+
+    <div class="step">
+        <h3>1. CSV Datei wählen</h3>
+        <input type="file" id="fileInput" accept=".csv">
+    </div>
+
+    <div class="step">
+        <h3>2. Einstellungen</h3>
+        <label>Zeitzone (für NY Zeit):</label>
+        <select id="timezoneOffset">
+            <option value="6">Schweiz/MEZ (-6h)</option>
+            <option value="5" selected>London/GMT (-5h)</option>
+            <option value="0">Keine Änderung</option>
+        </select>
+    </div>
+
+    <button id="convertBtn" class="btn" onclick="processFile()">Datei prüfen & Konvertieren</button>
+
+    <div id="previewArea" class="preview-box">
+        <h3>👀 Vorschau (Neueste 5 Trades)</h3>
+        <table class="preview-table">
+            <thead><tr><th>Datum</th><th>Zeit</th><th>Symbol</th><th>PnL ($)</th></tr></thead>
+            <tbody id="previewBody"></tbody>
+        </table>
+    </div>
+
+    <div id="status" class="status"></div>
+    <a id="downloadBtn" class="btn btn-download">✅ Bereinigte CSV Herunterladen</a>
+</div>
+
+<script>
+let globalCsvContent = "";
+
+function parseCSV(text) {
+    const lines = text.split(/\r?\n/);
+    const result = [];
+    if(lines.length < 1) return [];
+    const headers = lines[0].split(',').map(h => h.trim());
+    
+    // DUPLICATE DETECTION SET
+    const seenRows = new Set();
+    
+    for(let i=1; i<lines.length; i++) {
+        const lineStr = lines[i].trim();
+        if(!lineStr) continue;
+        
+        // Smart Filter: Check if row is a duplicate
+        if(seenRows.has(lineStr)) {
+            console.log("Duplikat entfernt:", lineStr);
+            continue;
+        }
+        seenRows.add(lineStr);
+
+        const currentline = lines[i].split(',');
+        const obj = {};
+        for(let j=0; j<headers.length; j++) {
+            obj[headers[j]] = currentline[j] ? currentline[j].trim() : '';
+        }
+        
+        // Smart Filter: Must have valid Price and Qty
+        if(parseFloat(obj.Qty) > 0 && parseFloat(obj['Fill Price']) > 0) {
+             result.push(obj);
+        }
+    }
+    return result;
+}
+
+function processFile() {
+    const fileInput = document.getElementById('fileInput');
+    const offset = parseInt(document.getElementById('timezoneOffset').value);
+    
+    const file = fileInput.files[0];
+    if (!file) { showStatus('Bitte Datei wählen.', '#ffcdcd'); return; }
+
+    const reader = new FileReader();
+    reader.onload = function(e) {
+        try {
+            const raw = parseCSV(e.target.result);
+            const convertedTrades = convertData(raw, offset);
+            const aggregated = aggregateDaily(convertedTrades);
+            globalCsvContent = generateCSV(aggregated);
+            
+            showPreview(convertedTrades);
+            prepareDownload(globalCsvContent);
+            
+            // Stats
+            const totalTrades = convertedTrades.length;
+            const scratchTrades = convertedTrades.filter(t => t.pnl > -6 && t.pnl <= 0).length;
+            
+            showStatus(`<b>Erfolg!</b><br>${totalTrades} Trades gefunden.<br>Davon ${scratchTrades} Breakeven/Scratch Trades (ca. -5$).<br>Duplikate wurden entfernt.`, '#d4edda');
+        } catch (err) {
+            console.error(err);
+            showStatus('Fehler: ' + err.message, '#f8d7da');
+        }
+    };
+    reader.readAsText(file);
+}
+
+function convertData(rows, hourOffset) {
+    // Sort Oldest First for FIFO
+    rows.sort((a, b) => new Date(a.Time) - new Date(b.Time));
+
+    const positions = {}; 
+    const finishedTrades = [];
+
+    rows.forEach(row => {
+        const symbol = row.Symbol;
+        const side = row.Side; 
+        const qty = parseFloat(row.Qty);
+        const timeBroker = new Date(row.Time);
+        const commTotal = parseFloat(row.Commission) || 0;
+        const unitComm = commTotal / qty; // Fee per 1 contract
+        const unitVal = parseFloat(row['Net Amount']) / qty; // Price value per 1 contract
+
+        if (!positions[symbol]) positions[symbol] = [];
+        let remainingQty = qty;
+        const queue = positions[symbol];
+
+        while (remainingQty > 0 && queue.length > 0) {
+            const openPos = queue[0];
+            
+            if (openPos.side !== side) {
+                // Match
+                const matchQty = Math.min(remainingQty, openPos.qty);
+                
+                // Gross PnL (Price diff)
+                let pnlGross = 0;
+                if (side === 'Sell') { // Closing Long
+                    pnlGross = (unitVal - openPos.unitVal) * matchQty;
+                } else { // Closing Short
+                    pnlGross = (openPos.unitVal - unitVal) * matchQty;
+                }
+
+                // Net PnL (Gross - EntryFee - ExitFee)
+                const fees = (openPos.unitComm * matchQty) + (unitComm * matchQty);
+                const pnlNet = pnlGross - fees;
+
+                // NY Time Calculation
+                const offsetMs = hourOffset * 60 * 60 * 1000;
+                const startNY = new Date(openPos.time.getTime() - offsetMs);
+                const endNY = new Date(timeBroker.getTime() - offsetMs);
+
+                finishedTrades.push({
+                    symbol: symbol,
+                    pnl: pnlNet,
+                    start: startNY,
+                    end: endNY,
+                    dateKey: endNY.toISOString().split('T')[0]
+                });
+
+                remainingQty -= matchQty;
+                openPos.qty -= matchQty;
+                if (openPos.qty <= 0.0001) queue.shift();
+            } else { break; }
+        }
+
+        if (remainingQty > 0) {
+            queue.push({
+                side: side,
+                qty: remainingQty,
+                unitVal: unitVal,
+                unitComm: unitComm,
+                time: timeBroker
+            });
+        }
+    });
+    
+    // Sort Newest First for Preview
+    finishedTrades.sort((a,b) => b.end - a.end);
+    return finishedTrades;
+}
+
+function aggregateDaily(trades) {
+    const dailyData = {};
+    // Sort Oldest First for internal JSON list
+    const sorted = [...trades].sort((a,b) => a.end - b.end);
+
+    sorted.forEach(t => {
+        const dKey = t.dateKey;
+        if (!dailyData[dKey]) dailyData[dKey] = { totalPnL: 0, trades: [] };
+        
+        dailyData[dKey].totalPnL += t.pnl;
+        const formatTime = (d) => d.toISOString().split('T')[1].slice(0,5);
+
+        dailyData[dKey].trades.push({
+            pnl: parseFloat(t.pnl.toFixed(2)),
+            start: formatTime(t.start),
+            end: formatTime(t.end),
+            symbol: t.symbol
+        });
+    });
+
+    return Object.keys(dailyData).map(k => {
+        const parts = k.split('-');
+        const germanDate = `${parts[2]}.${parts[1]}.${parts[0]}`;
+        return {
+            date: germanDate,
+            pnl: dailyData[k].totalPnL.toFixed(2),
+            note: "",
+            details: JSON.stringify(dailyData[k].trades)
+        };
+    });
+}
+
+function generateCSV(data) {
+    let csv = '\uFEFFDatum,PnL,Notiz,Details_JSON\n';
+    data.forEach(row => {
+        const jsonEscaped = row.details.replace(/"/g, '""');
+        csv += `${row.date},${row.pnl},"${row.note}","${jsonEscaped}"\n`;
+    });
+    return csv;
+}
+
+function showPreview(trades) {
+    const tbody = document.getElementById('previewBody');
+    tbody.innerHTML = '';
+    document.getElementById('previewArea').style.display = 'block';
+    const count = Math.min(trades.length, 5);
+    for(let i=0; i<count; i++) {
+        const t = trades[i];
+        const row = `<tr>
+            <td>${t.dateKey}</td>
+            <td>${t.start.toISOString().slice(11,16)} - ${t.end.toISOString().slice(11,16)}</td>
+            <td>${t.symbol}</td>
+            <td style="color:${t.pnl>=0?'#28a745':'#dc3545'};font-weight:bold">${t.pnl.toFixed(2)}</td>
+        </tr>`;
+        tbody.innerHTML += row;
+    }
+}
+
+function prepareDownload(content) {
+    const blob = new Blob([content], { type: 'text/csv;charset=utf-8;' });
+    const url = URL.createObjectURL(blob);
+    const btn = document.getElementById('downloadBtn');
+    btn.href = url;
+    btn.download = `clean_trades_${new Date().toISOString().slice(0,10)}.csv`;
+    btn.style.display = 'block';
+}
+
+function showStatus(msg, color) {
+    const el = document.getElementById('status');
+    el.style.display = 'block';
+    el.style.backgroundColor = color;
+    el.innerHTML = msg;
+}
+</script>
+
+</body>
+</html>
